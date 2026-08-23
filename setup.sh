@@ -13,7 +13,7 @@ FORK_BRANCH="Playerbot"
 #   mod-aoe-loot ................... (DISABLED 2026-06-21 — broke group-loot rolls, see below)
 #   mod-player-bot-level-brackets .. spread random bots across level ranges (living world)
 #   mod-junk-to-gold .............. auto-sell gray trash (less bag clutter for bots/players)
-#   mod-multibot-bridge ........... server half of the in-game "MultiBot" control addon
+#   mod-multibot-bridge ........... (DISABLED 2026-08-23 -- see below)
 MODULES=(
   "mod-playerbots|https://github.com/mod-playerbots/mod-playerbots.git"
   # mod-aoe-loot DISABLED 2026-06-21: its area-loot aggregation invalidates pending
@@ -23,7 +23,14 @@ MODULES=(
   # "mod-aoe-loot|https://github.com/azerothcore/mod-aoe-loot.git"
   "mod-player-bot-level-brackets|https://github.com/DustinHendrickson/mod-player-bot-level-brackets.git"
   "mod-junk-to-gold|https://github.com/noisiver/mod-junk-to-gold.git"
-  "mod-multibot-bridge|https://github.com/Wishmaster117/mod-multibot-bridge.git"
+  # mod-multibot-bridge DISABLED 2026-08-23: not in our planned module list (server
+  # half of an in-game "MultiBot" control addon we never asked for). Not covered by
+  # repo-pins.txt, so it tracks branch tip; the tip currently calls IsSelfBot(), a
+  # symbol that does not exist in mod-playerbots at our pinned commit (ba46fcde),
+  # which breaks the ac-db-import build (see setup.log from the failed 2026-08-23 run).
+  # The reconcile below prunes the existing clone on the next run. Uncomment (and add a
+  # compatible repo-pins.txt pin) to restore.
+  # "mod-multibot-bridge|https://github.com/Wishmaster117/mod-multibot-bridge.git"
   "mod-ah-bot-plus|https://github.com/NathanHandley/mod-ah-bot-plus.git"
 )
 
