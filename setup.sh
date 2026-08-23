@@ -14,6 +14,7 @@ FORK_BRANCH="Playerbot"
 #   mod-player-bot-level-brackets .. spread random bots across level ranges (living world)
 #   mod-junk-to-gold .............. auto-sell gray trash (less bag clutter for bots/players)
 #   mod-multibot-bridge ........... (DISABLED 2026-08-23 -- see below)
+#   mod-individual-progression ..... gated progressive content unlock (added 2026-08-24 -- see below)
 MODULES=(
   "mod-playerbots|https://github.com/mod-playerbots/mod-playerbots.git"
   # mod-aoe-loot DISABLED 2026-06-21: its area-loot aggregation invalidates pending
@@ -32,6 +33,14 @@ MODULES=(
   # compatible repo-pins.txt pin) to restore.
   # "mod-multibot-bridge|https://github.com/Wishmaster117/mod-multibot-bridge.git"
   "mod-ah-bot-plus|https://github.com/NathanHandley/mod-ah-bot-plus.git"
+  # mod-individual-progression ADDED 2026-08-24: was cloned manually into modules/ during
+  # initial integration (Task 5) and built via ./update.sh, but never added to this array --
+  # update.sh has no prune logic, but THIS array is what the reconcile step below (a few lines
+  # down) uses as the source of truth for what to KEEP. Because it was absent here, the very
+  # next ./setup.sh run (for an unrelated change) silently rm -rf'd the clone as an "unlisted
+  # module" and rebuilt without it -- no error, no warning, just gone (see 2026-08-24 postmortem).
+  # Any manually-cloned module MUST be added here or it will not survive the next setup.sh run.
+  "mod-individual-progression|https://github.com/ZhengPeiRu21/mod-individual-progression.git"
 )
 
 # Modules we author and ship from THIS repo (copied in, not git-cloned). Kept by the reconcile.
