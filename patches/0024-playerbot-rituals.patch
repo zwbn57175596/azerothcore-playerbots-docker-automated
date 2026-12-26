@@ -1,0 +1,845 @@
+diff --git a/modules/mod-playerbots/src/Ai/Base/ActionContext.h b/modules/mod-playerbots/src/Ai/Base/ActionContext.h
+index 5914dd3..fcae38a 100644
+--- a/modules/mod-playerbots/src/Ai/Base/ActionContext.h
++++ b/modules/mod-playerbots/src/Ai/Base/ActionContext.h
+@@ -59,6 +59,7 @@
+ #include "RemoveAuraAction.h"
+ #include "ResetInstancesAction.h"
+ #include "RevealGatheringItemAction.h"
++#include "RitualActions.h"
+ #include "RpgAction.h"
+ #include "RpgSubActions.h"
+ #include "RtiAction.h"
+@@ -290,6 +291,8 @@ public:
+         creators["new rpg outdoor pvp"] = &ActionContext::new_rpg_outdoor_pvp;
+         creators["new rpg do gather"] = &ActionContext::new_rpg_do_gather;
+         creators["wait for attack keep safe distance"] = &ActionContext::wait_for_attack_keep_safe_distance;
++        creators["join ritual"] = &ActionContext::join_ritual;
++        creators["stop ritual help"] = &ActionContext::stop_ritual_help;
+     }
+ 
+ private:
+@@ -504,6 +507,8 @@ private:
+     static Action* new_rpg_outdoor_pvp(PlayerbotAI* botAI) { return new NewRpgOutdoorPvpAction(botAI); }
+     static Action* new_rpg_do_gather(PlayerbotAI* botAI) { return new NewRpgDoGatherAction(botAI); }
+     static Action* wait_for_attack_keep_safe_distance(PlayerbotAI* botAI) { return new WaitForAttackKeepSafeDistanceAction(botAI); }
++    static Action* join_ritual(PlayerbotAI* botAI) { return new JoinRitualAction(botAI); }
++    static Action* stop_ritual_help(PlayerbotAI* botAI) { return new StopRitualHelpAction(botAI); }
+ };
+ 
+ #endif
+diff --git a/modules/mod-playerbots/src/Ai/Base/Actions/RitualActions.cpp b/modules/mod-playerbots/src/Ai/Base/Actions/RitualActions.cpp
+new file mode 100644
+index 0000000..3ef8ba0
+--- /dev/null
++++ b/modules/mod-playerbots/src/Ai/Base/Actions/RitualActions.cpp
+@@ -0,0 +1,120 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "RitualActions.h"
++#include "GameObject.h"
++#include "MotionMaster.h"
++#include "Playerbots.h"
++#include "RitualValues.h"
++#include "Timer.h"
++#include <algorithm>
++#include <mutex>
++#include <vector>
++
++namespace
++{
++    constexpr uint32 RITUAL_SLOT_RESERVATION_MS = 10000;
++
++    // One slot per missing helper, so a whole raid doesn't run at one portal. A slot runs out
++    // if its bot never reaches the portal.
++    struct RitualSlot
++    {
++        ObjectGuid portal;
++        ObjectGuid bot;
++        uint32 reservedMs;
++    };
++
++    std::vector<RitualSlot> ritualSlots;
++    std::mutex ritualSlotsMutex;
++
++    void EraseExpiredSlots(uint32 now)
++    {
++        std::erase_if(ritualSlots, [now](RitualSlot const& slot)
++                      { return getMSTimeDiff(slot.reservedMs, now) >= RITUAL_SLOT_RESERVATION_MS; });
++    }
++
++    bool TryReserveSlot(ObjectGuid portal, ObjectGuid bot, uint32 missingHelpers)
++    {
++        std::lock_guard<std::mutex> lock(ritualSlotsMutex);
++        uint32 const now = getMSTime();
++        EraseExpiredSlots(now);
++
++        uint32 reserved = 0;
++        for (RitualSlot const& slot : ritualSlots)
++        {
++            if (slot.portal != portal)
++                continue;
++            if (slot.bot == bot)
++                return true;
++            ++reserved;
++        }
++
++        if (reserved >= missingHelpers)
++            return false;
++
++        ritualSlots.push_back({portal, bot, now});
++        return true;
++    }
++
++    void ReleaseSlot(ObjectGuid bot)
++    {
++        std::lock_guard<std::mutex> lock(ritualSlotsMutex);
++        std::erase_if(ritualSlots, [bot](RitualSlot const& slot) { return slot.bot == bot; });
++    }
++}  // namespace
++
++bool HasRitualSlot(Player* bot)
++{
++    std::lock_guard<std::mutex> lock(ritualSlotsMutex);
++    EraseExpiredSlots(getMSTime());
++    ObjectGuid const guid = bot->GetGUID();
++    return std::any_of(ritualSlots.begin(), ritualSlots.end(),
++                       [guid](RitualSlot const& slot) { return slot.bot == guid; });
++}
++
++bool JoinRitualAction::Execute(Event /*event*/)
++{
++    GameObject* portal = botAI->GetGameObject(AI_VALUE(ObjectGuid, "ritual portal"));
++    if (!portal || !portal->isSpawned())
++        return false;
++
++    // Both numbers count the caster. Real players who already clicked count too.
++    uint32 const required = portal->GetGOInfo()->summoningRitual.reqParticipants;
++    uint32 const present = portal->GetUniqueUseCount();
++    if (present >= required || !TryReserveSlot(portal->GetGUID(), bot->GetGUID(), required - present))
++        return false;
++
++    // The same distance check as HandleGameObjectUseOpcode
++    float const useDistance = portal->GetInteractionDistance();
++    if (!bot->IsWithinDistInMap(portal, useDistance))
++        return MoveTo(portal, std::max(useDistance - 1.0f, 0.0f));
++
++    bot->GetMotionMaster()->Clear();
++    if (bot->isMoving())
++        bot->StopMoving();
++    if (!bot->IsStandState())
++        bot->SetStandState(UNIT_STAND_STATE_STAND);
++    if (bot->IsMounted())
++        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
++    botAI->RemoveShapeshift();
++
++    WorldPacket data(CMSG_GAMEOBJ_USE, 8);
++    data << portal->GetGUID();
++    bot->GetSession()->HandleGameObjectUseOpcode(data);
++
++    // The portal counts the bot itself once the click worked
++    if (!IsChannelingRitual(bot))
++        return false;
++
++    ReleaseSlot(bot->GetGUID());
++    return true;
++}
++
++bool StopRitualHelpAction::Execute(Event /*event*/)
++{
++    bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
++    return true;
++}
+diff --git a/modules/mod-playerbots/src/Ai/Base/Actions/RitualActions.h b/modules/mod-playerbots/src/Ai/Base/Actions/RitualActions.h
+new file mode 100644
+index 0000000..23fdad9
+--- /dev/null
++++ b/modules/mod-playerbots/src/Ai/Base/Actions/RitualActions.h
+@@ -0,0 +1,32 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_RITUALACTIONS_H
++#define PLAYERBOTS_RITUALACTIONS_H
++
++#include "MovementActions.h"
++
++class Player;
++class PlayerbotAI;
++
++// True while the bot is on its way to a ritual portal.
++bool HasRitualSlot(Player* bot);
++
++class JoinRitualAction : public MovementAction
++{
++public:
++    JoinRitualAction(PlayerbotAI* botAI) : MovementAction(botAI, "join ritual") {}
++    bool Execute(Event event) override;
++};
++
++class StopRitualHelpAction : public Action
++{
++public:
++    StopRitualHelpAction(PlayerbotAI* botAI) : Action(botAI, "stop ritual help") {}
++    bool Execute(Event event) override;
++};
++
++#endif
+diff --git a/modules/mod-playerbots/src/Ai/Base/ChatTriggerContext.h b/modules/mod-playerbots/src/Ai/Base/ChatTriggerContext.h
+index d17bd05..ed59bfd 100644
+--- a/modules/mod-playerbots/src/Ai/Base/ChatTriggerContext.h
++++ b/modules/mod-playerbots/src/Ai/Base/ChatTriggerContext.h
+@@ -152,6 +152,7 @@ public:
+         creators["glyph equip"] = &ChatTriggerContext::glyph_equip; // Added for custom Glyphs
+         creators["pet"] = &ChatTriggerContext::pet;
+         creators["pet attack"] = &ChatTriggerContext::pet_attack;
++        creators["ritual of summoning"] = &ChatTriggerContext::ritual_of_summoning;
+         creators["roll"] = &ChatTriggerContext::roll_action;
+         creators["wait for attack time"] = &ChatTriggerContext::wait_for_attack_time;
+         creators["focus heal"] = &ChatTriggerContext::focus_heal;
+@@ -285,6 +286,7 @@ private:
+     static Trigger* glyph_equip(PlayerbotAI* botAI) { return new ChatCommandTrigger(botAI, "glyph equip"); } // Added for custom Glyphs
+     static Trigger* pet(PlayerbotAI* botAI) { return new ChatCommandTrigger(botAI, "pet"); }
+     static Trigger* pet_attack(PlayerbotAI* botAI) { return new ChatCommandTrigger(botAI, "pet attack"); }
++    static Trigger* ritual_of_summoning(PlayerbotAI* botAI) { return new ChatCommandTrigger(botAI, "ritual of summoning"); }
+     static Trigger* roll_action(PlayerbotAI* botAI) { return new ChatCommandTrigger(botAI, "roll"); }
+     static Trigger* wait_for_attack_time(PlayerbotAI* botAI) { return new ChatCommandTrigger(botAI, "wait for attack time"); }
+     static Trigger* focus_heal(PlayerbotAI* botAI) { return new ChatCommandTrigger(botAI, "focus heal"); }
+diff --git a/modules/mod-playerbots/src/Ai/Base/Strategy/ChatCommandHandlerStrategy.cpp b/modules/mod-playerbots/src/Ai/Base/Strategy/ChatCommandHandlerStrategy.cpp
+index 1b7465a..0f0c142 100644
+--- a/modules/mod-playerbots/src/Ai/Base/Strategy/ChatCommandHandlerStrategy.cpp
++++ b/modules/mod-playerbots/src/Ai/Base/Strategy/ChatCommandHandlerStrategy.cpp
+@@ -180,5 +180,6 @@ ChatCommandHandlerStrategy::ChatCommandHandlerStrategy(PlayerbotAI* botAI) : Pas
+     supported.push_back("glyph equip");
+     supported.push_back("pet");
+     supported.push_back("pet attack");
++    supported.push_back("ritual of summoning");
+     supported.push_back("wait for attack time");
+ }
+diff --git a/modules/mod-playerbots/src/Ai/Base/Strategy/RitualStrategy.cpp b/modules/mod-playerbots/src/Ai/Base/Strategy/RitualStrategy.cpp
+new file mode 100644
+index 0000000..1481611
+--- /dev/null
++++ b/modules/mod-playerbots/src/Ai/Base/Strategy/RitualStrategy.cpp
+@@ -0,0 +1,39 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "RitualStrategy.h"
++#include "FollowActions.h"
++#include "Playerbots.h"
++#include "PositionAction.h"
++#include "RitualActions.h"
++#include "RitualValues.h"
++#include "UseItemAction.h"
++
++float RitualMultiplier::GetValue(Action* action)
++{
++    // Not every MovementAction: player orders like attack and summon are movement actions too
++    bool const moves = dynamic_cast<FollowAction*>(action) || dynamic_cast<MoveToPositionAction*>(action) ||
++                       dynamic_cast<MoveToLootAction*>(action);
++    // Items would end the channel, food and drink included. CanCastSpell() already refuses spells.
++    if (!moves && !dynamic_cast<UseItemAction*>(action))
++        return 1.0f;
++
++    if (IsChannelingRitual(bot))
++        return 0.0f;
++
++    return moves && HasRitualSlot(bot) ? 0.0f : 1.0f;
++}
++
++void RitualStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
++{
++    triggers.push_back(new TriggerNode("ritual help over", { NextAction("stop ritual help", ACTION_HIGH + 8) }));
++    triggers.push_back(new TriggerNode("ritual portal nearby", { NextAction("join ritual", ACTION_HIGH + 7) }));
++}
++
++void RitualStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
++{
++    multipliers.push_back(new RitualMultiplier(botAI));
++}
+diff --git a/modules/mod-playerbots/src/Ai/Base/Strategy/RitualStrategy.h b/modules/mod-playerbots/src/Ai/Base/Strategy/RitualStrategy.h
+new file mode 100644
+index 0000000..f8fabc1
+--- /dev/null
++++ b/modules/mod-playerbots/src/Ai/Base/Strategy/RitualStrategy.h
+@@ -0,0 +1,32 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_RITUALSTRATEGY_H
++#define PLAYERBOTS_RITUALSTRATEGY_H
++
++#include "NonCombatStrategy.h"
++
++class PlayerbotAI;
++
++class RitualMultiplier : public Multiplier
++{
++public:
++    RitualMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "ritual") {}
++    float GetValue(Action* action) override;
++};
++
++// Helps group members finish Ritual of Refreshment and Ritual of Summoning.
++class RitualStrategy : public NonCombatStrategy
++{
++public:
++    RitualStrategy(PlayerbotAI* botAI) : NonCombatStrategy(botAI) {}
++
++    std::string const getName() override { return "ritual"; }
++    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
++    void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
++};
++
++#endif
+diff --git a/modules/mod-playerbots/src/Ai/Base/StrategyContext.h b/modules/mod-playerbots/src/Ai/Base/StrategyContext.h
+index 9c7e48e..487b0aa 100644
+--- a/modules/mod-playerbots/src/Ai/Base/StrategyContext.h
++++ b/modules/mod-playerbots/src/Ai/Base/StrategyContext.h
+@@ -46,6 +46,7 @@
+ #include "RangedCombatStrategy.h"
+ #include "ReactionStrategy.h"
+ #include "ReturnStrategy.h"
++#include "RitualStrategy.h"
+ #include "RpgStrategy.h"
+ #include "RunawayStrategy.h"
+ #include "StayStrategy.h"
+@@ -131,6 +132,7 @@ public:
+         creators["formation"] = &StrategyContext::combat_formation;
+         creators["move from group"] = &StrategyContext::move_from_group;
+         creators["worldbuff"] = &StrategyContext::world_buff;
++        creators["ritual"] = &StrategyContext::ritual;
+         creators["use bobber"] = &StrategyContext::bobber_strategy;
+         creators["master fishing"] = &StrategyContext::master_fishing;
+         creators["wait for attack"] = &StrategyContext::wait_for_attack;
+@@ -207,6 +209,7 @@ private:
+     static Strategy* combat_formation(PlayerbotAI* botAI) { return new CombatFormationStrategy(botAI); }
+     static Strategy* move_from_group(PlayerbotAI* botAI) { return new MoveFromGroupStrategy(botAI); }
+     static Strategy* world_buff(PlayerbotAI* botAI) { return new WorldBuffStrategy(botAI); }
++    static Strategy* ritual(PlayerbotAI* botAI) { return new RitualStrategy(botAI); }
+     static Strategy* bobber_strategy(PlayerbotAI* botAI) { return new UseBobberStrategy(botAI); }
+     static Strategy* master_fishing(PlayerbotAI* botAI) { return new MasterFishingStrategy(botAI); }
+     static Strategy* wait_for_attack(PlayerbotAI* botAI) { return new WaitForAttackStrategy(botAI); }
+diff --git a/modules/mod-playerbots/src/Ai/Base/Trigger/RitualTriggers.cpp b/modules/mod-playerbots/src/Ai/Base/Trigger/RitualTriggers.cpp
+new file mode 100644
+index 0000000..8cc2796
+--- /dev/null
++++ b/modules/mod-playerbots/src/Ai/Base/Trigger/RitualTriggers.cpp
+@@ -0,0 +1,28 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "RitualTriggers.h"
++#include "Playerbots.h"
++#include "RitualValues.h"
++#include "Spell.h"
++
++bool RitualPortalNearbyTrigger::IsActive()
++{
++    return !bot->IsInCombat() && !IsChannelingRitual(bot) && AI_VALUE(ObjectGuid, "ritual portal");
++}
++
++bool RitualHelpOverTrigger::IsActive()
++{
++    if (!IsChannelingRitual(bot))
++        return false;
++
++    // The caster's own channel is ended by the core
++    if (bot->GetGameObject(bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL)->GetSpellInfo()->Id))
++        return false;
++
++    ObjectGuid const portal = AI_VALUE(ObjectGuid, "ritual portal");
++    return !portal || !botAI->GetGameObject(portal);
++}
+diff --git a/modules/mod-playerbots/src/Ai/Base/Trigger/RitualTriggers.h b/modules/mod-playerbots/src/Ai/Base/Trigger/RitualTriggers.h
+new file mode 100644
+index 0000000..9caf513
+--- /dev/null
++++ b/modules/mod-playerbots/src/Ai/Base/Trigger/RitualTriggers.h
+@@ -0,0 +1,29 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_RITUALTRIGGERS_H
++#define PLAYERBOTS_RITUALTRIGGERS_H
++
++#include "Trigger.h"
++
++class PlayerbotAI;
++
++class RitualPortalNearbyTrigger : public Trigger
++{
++public:
++    RitualPortalNearbyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "ritual portal nearby", 2) {}
++    bool IsActive() override;
++};
++
++// The helper channel can outlast the ritual it was for.
++class RitualHelpOverTrigger : public Trigger
++{
++public:
++    RitualHelpOverTrigger(PlayerbotAI* botAI) : Trigger(botAI, "ritual help over") {}
++    bool IsActive() override;
++};
++
++#endif
+diff --git a/modules/mod-playerbots/src/Ai/Base/TriggerContext.h b/modules/mod-playerbots/src/Ai/Base/TriggerContext.h
+index 9bce759..2f0f877 100644
+--- a/modules/mod-playerbots/src/Ai/Base/TriggerContext.h
++++ b/modules/mod-playerbots/src/Ai/Base/TriggerContext.h
+@@ -22,6 +22,7 @@
+ #include "PvpTriggers.h"
+ #include "WintergraspSiegeStrategy.h"
+ #include "RangeTriggers.h"
++#include "RitualTriggers.h"
+ #include "RpgTriggers.h"
+ #include "RtiTriggers.h"
+ #include "StuckTriggers.h"
+@@ -253,6 +254,8 @@ public:
+         creators["can fish"] = &TriggerContext::can_fish;
+         creators["can use fishing bobber"] = &TriggerContext::can_use_fishing_bobber;
+         creators["new pet"] = &TriggerContext::new_pet;
++        creators["ritual portal nearby"] = &TriggerContext::ritual_portal_nearby;
++        creators["ritual help over"] = &TriggerContext::ritual_help_over;
+         creators["wait for attack safe distance"] = &TriggerContext::wait_for_attack_safe_distance;
+     }
+ 
+@@ -470,6 +473,8 @@ private:
+     static Trigger* can_fish(PlayerbotAI* botAI) { return new CanFishTrigger(botAI); }
+     static Trigger* can_use_fishing_bobber(PlayerbotAI* botAI) { return new CanUseFishingBobberTrigger(botAI); }
+     static Trigger* new_pet(PlayerbotAI* botAI) { return new NewPetTrigger(botAI); }
++    static Trigger* ritual_portal_nearby(PlayerbotAI* botAI) { return new RitualPortalNearbyTrigger(botAI); }
++    static Trigger* ritual_help_over(PlayerbotAI* botAI) { return new RitualHelpOverTrigger(botAI); }
+     static Trigger* wait_for_attack_safe_distance(PlayerbotAI* botAI) { return new WaitForAttackSafeDistanceTrigger(botAI); }
+ };
+ 
+diff --git a/modules/mod-playerbots/src/Ai/Base/Value/RitualValues.cpp b/modules/mod-playerbots/src/Ai/Base/Value/RitualValues.cpp
+new file mode 100644
+index 0000000..80f17f3
+--- /dev/null
++++ b/modules/mod-playerbots/src/Ai/Base/Value/RitualValues.cpp
+@@ -0,0 +1,60 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "RitualValues.h"
++#include "GameObject.h"
++#include "Group.h"
++#include "Playerbots.h"
++#include "Spell.h"
++
++bool IsChannelingRitual(Player* bot)
++{
++    Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
++    if (!channel)
++        return false;
++
++    switch (channel->GetSpellInfo()->Id)
++    {
++        case SPELL_RITUAL_OF_SUMMONING:
++        case SPELL_RITUAL_OF_SUMMONING_HELPER:
++        case SPELL_RITUAL_OF_REFRESHMENT_R1:
++        case SPELL_RITUAL_OF_REFRESHMENT_R2:
++            return true;
++        default:
++            return false;
++    }
++}
++
++ObjectGuid RitualPortalValue::Calculate()
++{
++    Group* group = bot->GetGroup();
++    if (!group)
++        return ObjectGuid::Empty;
++
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* member = ref->GetSource();
++        // Other maps update on other threads, so their GO lists are off limits
++        if (!member || member == bot || !member->IsInMap(bot))
++            continue;
++
++        GameObject* portal = nullptr;
++        if (member->getClass() == CLASS_WARLOCK)
++            portal = member->GetGameObject(SPELL_RITUAL_OF_SUMMONING);
++        else if (member->getClass() == CLASS_MAGE)
++        {
++            portal = member->GetGameObject(SPELL_RITUAL_OF_REFRESHMENT_R2);
++            if (!portal)
++                portal = member->GetGameObject(SPELL_RITUAL_OF_REFRESHMENT_R1);
++        }
++
++        if (portal && portal->isSpawned() && portal->GetGoType() == GAMEOBJECT_TYPE_SUMMONING_RITUAL &&
++            bot->IsWithinDistInMap(portal, RITUAL_PORTAL_RANGE))
++            return portal->GetGUID();
++    }
++
++    return ObjectGuid::Empty;
++}
+diff --git a/modules/mod-playerbots/src/Ai/Base/Value/RitualValues.h b/modules/mod-playerbots/src/Ai/Base/Value/RitualValues.h
+new file mode 100644
+index 0000000..c46add2
+--- /dev/null
++++ b/modules/mod-playerbots/src/Ai/Base/Value/RitualValues.h
+@@ -0,0 +1,47 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_RITUALVALUES_H
++#define PLAYERBOTS_RITUALVALUES_H
++
++#include "ObjectGuid.h"
++#include "Value.h"
++
++class Player;
++class PlayerbotAI;
++
++// Helping with group rituals. The portal lookup and slot reservation are modelled on
++// ArkosLUL's Ritual of Souls strategy (mod-playerbots PR #3007).
++
++constexpr uint32 SPELL_RITUAL_OF_SUMMONING = 698;
++constexpr uint32 SPELL_RITUAL_OF_SUMMONING_HELPER = 32783;
++constexpr uint32 SPELL_RITUAL_OF_REFRESHMENT_R1 = 43987;
++constexpr uint32 SPELL_RITUAL_OF_REFRESHMENT_R2 = 58659;
++constexpr float RITUAL_PORTAL_RANGE = 40.0f;
++
++// True for the caster and for everyone helping.
++bool IsChannelingRitual(Player* bot);
++
++// Portal of another group member's ritual in range, never the bot's own.
++class RitualPortalValue : public CalculatedValue<ObjectGuid>
++{
++public:
++    RitualPortalValue(PlayerbotAI* botAI) : CalculatedValue<ObjectGuid>(botAI, "ritual portal", 2) {}
++
++    ObjectGuid Calculate() override;
++};
++
++// Who the bot's Ritual of Summoning is for.
++class RitualSummonTargetValue : public ManualSetValue<ObjectGuid>
++{
++public:
++    RitualSummonTargetValue(PlayerbotAI* botAI)
++        : ManualSetValue<ObjectGuid>(botAI, ObjectGuid::Empty, "ritual summon target")
++    {
++    }
++};
++
++#endif
+diff --git a/modules/mod-playerbots/src/Ai/Base/ValueContext.h b/modules/mod-playerbots/src/Ai/Base/ValueContext.h
+index 68770ab..048a20b 100644
+--- a/modules/mod-playerbots/src/Ai/Base/ValueContext.h
++++ b/modules/mod-playerbots/src/Ai/Base/ValueContext.h
+@@ -81,6 +81,7 @@
+ #include "RTSCValues.h"
+ #include "RandomBotUpdateValue.h"
+ #include "RangeValues.h"
++#include "RitualValues.h"
+ #include "RpgValues.h"
+ #include "RtiTargetValue.h"
+ #include "RtiValue.h"
+@@ -241,6 +242,8 @@ public:
+         creators["random bot update"] = &ValueContext::random_bot_update_value;
+         creators["nearest non bot players"] = &ValueContext::nearest_non_bot_players;
+         creators["new player nearby"] = &ValueContext::new_player_nearby;
++        creators["ritual portal"] = &ValueContext::ritual_portal;
++        creators["ritual summon target"] = &ValueContext::ritual_summon_target;
+         creators["already seen players"] = &ValueContext::already_seen_players;
+         creators["rpg target"] = &ValueContext::rpg_target;
+         creators["ignore rpg target"] = &ValueContext::ignore_rpg_target;
+@@ -362,6 +365,8 @@ private:
+     static UntypedValue* collision(PlayerbotAI* botAI) { return new CollisionValue(botAI); }
+     static UntypedValue* already_seen_players(PlayerbotAI* botAI) { return new AlreadySeenPlayersValue(botAI); }
+     static UntypedValue* new_player_nearby(PlayerbotAI* botAI) { return new NewPlayerNearbyValue(botAI); }
++    static UntypedValue* ritual_portal(PlayerbotAI* botAI) { return new RitualPortalValue(botAI); }
++    static UntypedValue* ritual_summon_target(PlayerbotAI* botAI) { return new RitualSummonTargetValue(botAI); }
+     static UntypedValue* item_usage(PlayerbotAI* botAI) { return new ItemUsageValue(botAI); }
+     static UntypedValue* item_upgrade(PlayerbotAI* botAI) { return new ItemUpgradeValue(botAI); }
+     static UntypedValue* formation(PlayerbotAI* botAI) { return new FormationValue(botAI); }
+diff --git a/modules/mod-playerbots/src/Ai/Class/Warlock/Strategy/GenericWarlockNonCombatStrategy.cpp b/modules/mod-playerbots/src/Ai/Class/Warlock/Strategy/GenericWarlockNonCombatStrategy.cpp
+index 3d238d3..645ea82 100644
+--- a/modules/mod-playerbots/src/Ai/Class/Warlock/Strategy/GenericWarlockNonCombatStrategy.cpp
++++ b/modules/mod-playerbots/src/Ai/Class/Warlock/Strategy/GenericWarlockNonCombatStrategy.cpp
+@@ -91,6 +91,7 @@ void GenericWarlockNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& tr
+     triggers.push_back(new TriggerNode("no healthstone", { NextAction("create healthstone", 26.0f) }));
+     triggers.push_back(new TriggerNode("no soulstone", { NextAction("create soulstone", 25.0f) }));
+     triggers.push_back(new TriggerNode("life tap", { NextAction("life tap", 23.0f) }));
++    triggers.push_back(new TriggerNode("ritual summon target lost", { NextAction("hold ritual summon target", 90.0f) }));
+ }
+ 
+ // Non-combat strategy for summoning a Imp
+diff --git a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockActions.cpp b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockActions.cpp
+index b07730a..45607d2 100644
+--- a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockActions.cpp
++++ b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockActions.cpp
+@@ -6,14 +6,22 @@
+ 
+ #include "WarlockActions.h"
+ #include "Event.h"
++#include "GameTime.h"
+ #include "Item.h"
++#include "MotionMaster.h"
++#include "ObjectAccessor.h"
++#include "ObjectMgr.h"
+ #include "ObjectGuid.h"
+ #include "Player.h"
+ #include "PlayerbotAI.h"
++#include "PlayerbotTextMgr.h"
+ #include "Playerbots.h"
++#include "RitualValues.h"
+ #include "ServerFacade.h"
++#include "SpellHistory.h"
+ #include "Timer.h"
+ #include "Unit.h"
++#include <map>
+ #include <mutex>
+ #include <string>
+ #include <unordered_map>
+@@ -444,3 +452,88 @@ bool CastCreateFirestoneAction::isUseful()
+     }
+     return false;
+ }
++
++bool RitualOfSummoningAction::Execute(Event event)
++{
++    Player* requester = event.getOwner();
++    if (!requester)
++        requester = GetMaster();
++    if (!requester)
++        return false;
++
++    std::string name = event.getParam();
++    Player* target = requester;
++    if (!name.empty())
++        target = normalizePlayerName(name) ? ObjectAccessor::FindPlayerByName(name) : nullptr;
++
++    std::string key;
++    std::string text;
++    if (!bot->HasSpell(SPELL_RITUAL_OF_SUMMONING))
++    {
++        key = "ritual_of_summoning_unknown";
++        text = "I don't know Ritual of Summoning";
++    }
++    else if (bot->IsInCombat())
++    {
++        key = "ritual_of_summoning_combat";
++        text = "I can't summon anyone in combat";
++    }
++    else if (!target || target == bot || !target->IsInSameRaidWith(bot))
++    {
++        key = "ritual_of_summoning_no_target";
++        text = "I can only summon someone who is online and in our group";
++    }
++    else if (target->GetSummonExpireTimer() > GameTime::GetGameTime().count())
++    {
++        key = "ritual_of_summoning_pending";
++        text = "%name already has a summon to answer";
++    }
++    else if (IsChannelingRitual(bot))
++    {
++        key = "ritual_of_summoning_busy";
++        text = "I'm already busy with a ritual";
++    }
++    else if (bot->GetSpellHistory()->HasCooldown(SPELL_RITUAL_OF_SUMMONING))
++    {
++        key = "ritual_of_summoning_cooldown";
++        text = "Ritual of Summoning is on cooldown";
++    }
++    else if (!bot->HasItemCount(ITEM_SOUL_SHARD))
++    {
++        key = "ritual_of_summoning_no_shard";
++        text = "I need a Soul Shard for Ritual of Summoning";
++    }
++    else
++    {
++        // The cast fails while the bot moves, sits or rides
++        bot->GetMotionMaster()->Clear();
++        if (bot->isMoving())
++            bot->StopMoving();
++        if (!bot->IsStandState())
++            bot->SetStandState(UNIT_STAND_STATE_STAND);
++        if (bot->IsMounted())
++            bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
++
++        if (botAI->CanCastSpell(SPELL_RITUAL_OF_SUMMONING, bot) && botAI->CastSpell(SPELL_RITUAL_OF_SUMMONING, bot))
++        {
++            // The core summons whoever the warlock has selected when the ritual completes
++            SET_AI_VALUE(ObjectGuid, "ritual summon target", target->GetGUID());
++            bot->SetSelection(target->GetGUID());
++            return true;
++        }
++
++        key = "ritual_of_summoning_failed";
++        text = "I can't cast Ritual of Summoning right now";
++    }
++
++    std::map<std::string, std::string> placeholders;
++    placeholders["%name"] = target ? target->GetName() : name;
++    botAI->Whisper(PlayerbotTextMgr::instance().GetBotTextOrDefault(key, text, placeholders), requester->GetName());
++    return false;
++}
++
++bool HoldRitualSummonTargetAction::Execute(Event /*event*/)
++{
++    bot->SetSelection(AI_VALUE(ObjectGuid, "ritual summon target"));
++    return true;
++}
+diff --git a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockActions.h b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockActions.h
+index b542f14..28e37fb 100644
+--- a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockActions.h
++++ b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockActions.h
+@@ -54,6 +54,21 @@ public:
+     CastUnendingBreathOnPartyAction(PlayerbotAI* botAI) : BuffOnPartyAction(botAI, "unending breath") {}
+ };
+ 
++// Chat command: "ritual of summoning [name]". Without a name it summons whoever asked.
++class RitualOfSummoningAction : public Action
++{
++public:
++    RitualOfSummoningAction(PlayerbotAI* botAI) : Action(botAI, "ritual of summoning") {}
++    bool Execute(Event event) override;
++};
++
++class HoldRitualSummonTargetAction : public Action
++{
++public:
++    HoldRitualSummonTargetAction(PlayerbotAI* botAI) : Action(botAI, "hold ritual summon target") {}
++    bool Execute(Event event) override;
++};
++
+ class CreateSoulShardAction : public Action
+ {
+ public:
+diff --git a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockAiObjectContext.cpp b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockAiObjectContext.cpp
+index ad7a90e..b4c3577 100644
+--- a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockAiObjectContext.cpp
++++ b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockAiObjectContext.cpp
+@@ -148,6 +148,7 @@ public:
+         creators["no soul shard"] = &WarlockTriggerFactoryInternal::no_soul_shard;
+         creators["too many soul shards"] = &WarlockTriggerFactoryInternal::too_many_soul_shards;
+         creators["no healthstone"] = &WarlockTriggerFactoryInternal::HasHealthstone;
++        creators["ritual summon target lost"] = &WarlockTriggerFactoryInternal::ritual_summon_target_lost;
+         creators["no firestone"] = &WarlockTriggerFactoryInternal::HasFirestone;
+         creators["no spellstone"] = &WarlockTriggerFactoryInternal::HasSpellstone;
+         creators["no soulstone"] = &WarlockTriggerFactoryInternal::OutOfSoulstone;
+@@ -196,6 +197,7 @@ private:
+     static Trigger* no_soul_shard(PlayerbotAI* botAI) { return new OutOfSoulShardsTrigger(botAI); }
+     static Trigger* too_many_soul_shards(PlayerbotAI* botAI) { return new TooManySoulShardsTrigger(botAI); }
+     static Trigger* HasHealthstone(PlayerbotAI* botAI) { return new HasHealthstoneTrigger(botAI); }
++    static Trigger* ritual_summon_target_lost(PlayerbotAI* botAI) { return new RitualSummonTargetLostTrigger(botAI); }
+     static Trigger* HasFirestone(PlayerbotAI* botAI) { return new HasFirestoneTrigger(botAI); }
+     static Trigger* HasSpellstone(PlayerbotAI* botAI) { return new HasSpellstoneTrigger(botAI); }
+     static Trigger* OutOfSoulstone(PlayerbotAI* botAI) { return new OutOfSoulstoneTrigger(botAI); }
+@@ -249,6 +251,8 @@ public:
+         creators["create soul shard"] = &WarlockAiObjectContextInternal::create_soul_shard;
+         creators["destroy soul shard"] = &WarlockAiObjectContextInternal::destroy_soul_shard;
+         creators["create healthstone"] = &WarlockAiObjectContextInternal::create_healthstone;
++        creators["ritual of summoning"] = &WarlockAiObjectContextInternal::ritual_of_summoning;
++        creators["hold ritual summon target"] = &WarlockAiObjectContextInternal::hold_ritual_summon_target;
+         creators["create firestone"] = &WarlockAiObjectContextInternal::create_firestone;
+         creators["create spellstone"] = &WarlockAiObjectContextInternal::create_spellstone;
+         creators["create soulstone"] = &WarlockAiObjectContextInternal::create_soulstone;
+@@ -324,6 +328,8 @@ private:
+     static Action* create_soul_shard(PlayerbotAI* botAI) { return new CreateSoulShardAction(botAI); }
+     static Action* destroy_soul_shard(PlayerbotAI* botAI) { return new DestroySoulShardAction(botAI); }
+     static Action* create_healthstone(PlayerbotAI* botAI) { return new CastCreateHealthstoneAction(botAI); }
++    static Action* ritual_of_summoning(PlayerbotAI* botAI) { return new RitualOfSummoningAction(botAI); }
++    static Action* hold_ritual_summon_target(PlayerbotAI* botAI) { return new HoldRitualSummonTargetAction(botAI); }
+     static Action* create_firestone(PlayerbotAI* botAI) { return new CastCreateFirestoneAction(botAI); }
+     static Action* create_spellstone(PlayerbotAI* botAI) { return new CastCreateSpellstoneAction(botAI); }
+     static Action* create_soulstone(PlayerbotAI* botAI) { return new CastCreateSoulstoneAction(botAI); }
+diff --git a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockTriggers.cpp b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockTriggers.cpp
+index e0e0f39..2337db6 100644
+--- a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockTriggers.cpp
++++ b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockTriggers.cpp
+@@ -10,6 +10,7 @@
+ #include "PlayerbotAI.h"
+ #include "PlayerbotAIConfig.h"
+ #include "Playerbots.h"
++#include "RitualValues.h"
+ #include "TargetValue.h"
+ 
+ static const uint32 SOUL_SHARD_ITEM_ID = 6265;
+@@ -255,3 +256,12 @@ bool RainOfFireChannelCheckTrigger::IsActive()
+     // Not channeling Rain of Fire
+     return false;
+ }
++
++bool RitualSummonTargetLostTrigger::IsActive()
++{
++    if (!bot->GetGameObject(SPELL_RITUAL_OF_SUMMONING))
++        return false;
++
++    ObjectGuid const target = AI_VALUE(ObjectGuid, "ritual summon target");
++    return target && bot->GetTarget() != target;
++}
+diff --git a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockTriggers.h b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockTriggers.h
+index 22b0478..96f2a1c 100644
+--- a/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockTriggers.h
++++ b/modules/mod-playerbots/src/Ai/Class/Warlock/WarlockTriggers.h
+@@ -131,6 +131,14 @@ public:
+     HasHealthstoneTrigger(PlayerbotAI* botAI) : WarlockConjuredItemTrigger(botAI, "healthstone") {}
+ };
+ 
++// Something else changed the selection while the summoning ritual is running.
++class RitualSummonTargetLostTrigger : public Trigger
++{
++public:
++    RitualSummonTargetLostTrigger(PlayerbotAI* botAI) : Trigger(botAI, "ritual summon target lost") {}
++    bool IsActive() override;
++};
++
+ class WrongPetTrigger : public Trigger
+ {
+ public:
+diff --git a/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp b/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp
+index 6f29ef4..fd5632c 100644
+--- a/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp
++++ b/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp
+@@ -46,6 +46,7 @@
+ #include "RaceMgr.h"
+ #include "RandomPlayerbotMgr.h"
+ #include "ReactionEngine.h"
++#include "RitualValues.h"
+ #include "SayAction.h"
+ #include "ScriptMgr.h"
+ #include "ServerFacade.h"
+@@ -306,6 +307,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
+             // "attackers" is cached for 1 s; refresh it so the assist actions see the new attacker
+             // this tick.
+             aiObjectContext->GetValue<GuidVector>("attackers")->Reset();
++            if (IsChannelingRitual(bot))
++            {
++                bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
++                isCasting = bot->IsNonMeleeSpellCast(true);
++            }
++
+             if (!isCasting)
+                 ResetActionDuration();
+         }
