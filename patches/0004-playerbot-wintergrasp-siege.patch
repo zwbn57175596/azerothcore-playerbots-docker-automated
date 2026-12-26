@@ -1,16 +1,100 @@
+# Rebased onto core 03fe79587 / playerbots b2393152
+diff --git a/src/server/game/Battlefield/Zones/BattlefieldWG.cpp b/src/server/game/Battlefield/Zones/BattlefieldWG.cpp
+index 5a3492905..db80d311d 100644
+--- a/src/server/game/Battlefield/Zones/BattlefieldWG.cpp
++++ b/src/server/game/Battlefield/Zones/BattlefieldWG.cpp
+@@ -248,6 +248,11 @@ bool BattlefieldWG::Update(uint32 diff)
+ 
+ void BattlefieldWG::OnBattleStart()
+ {
++    // A relic win sets IsRelicInteractible (last-door Destroyed handler) but nothing clears
++    // it before the NEXT battle in the same uptime — only SetupBattlefield (server startup)
++    // does. Every post-win battle would otherwise start "relic open".
++    SetRelicInteractible(false);
++
+     // Spawn titan relic
+     GameObject* go = SpawnGameObject(GO_WINTERGRASP_TITAN_S_RELIC, 5440.37890625f, 2840.493408203125f, 430.2816162109375, 4.45059061050415039f); // VerifiedBuild 51943
+     if (go)
+@@ -707,37 +712,27 @@ void BattlefieldWG::OnCreatureCreate(Creature* creature)
+     }
+ }
+ 
+-void BattlefieldWG::OnCreatureRemove(Creature*  /*creature*/)
++void BattlefieldWG::OnCreatureRemove(Creature* creature)
+ {
+-    /* possibly can be used later
+-        if (IsWarTime())
+-        {
+-            switch (creature->GetEntry())
+-            {
+-                case NPC_WINTERGRASP_SIEGE_ENGINE_ALLIANCE:
+-                case NPC_WINTERGRASP_SIEGE_ENGINE_HORDE:
+-                case NPC_WINTERGRASP_CATAPULT:
+-                case NPC_WINTERGRASP_DEMOLISHER:
+-                {
+-                    uint8 team;
+-                    if (creature->GetFaction() == WintergraspFaction[TEAM_ALLIANCE])
+-                        team = TEAM_ALLIANCE;
+-                    else if (creature->GetFaction() == WintergraspFaction[TEAM_HORDE])
+-                        team = TEAM_HORDE;
+-                    else
+-                        return;
+-
+-                    Vehicles[team].erase(creature->GetGUID());
+-                    if (team == TEAM_HORDE)
+-                        UpdateData(BATTLEFIELD_WG_DATA_VEHICLE_H, -1);
+-                    else
+-                        UpdateData(BATTLEFIELD_WG_DATA_VEHICLE_A, -1);
+-                    UpdateVehicleCountWG();
+-
+-                    break;
+-                }
+-            }
+-        }*/
++    // mod-wintergrasp-bots (Fix 2a): the core previously decremented the vehicle cap ONLY on
++    // death (OnUnitDeath). A siege vehicle that DESPAWNS without dying (TempSummon timer,
++    // summoner logout, reaped wreck) leaked its cap slot for the rest of the battle. Free the
++    // slot on removal too. FindAndRemoveVehicleFromList now erases the GUID, so death + despawn
++    // cannot double-decrement the same vehicle.
++    if (!IsWarTime())
++        return;
++    switch (creature->GetEntry())
++    {
++        case NPC_WINTERGRASP_SIEGE_ENGINE_ALLIANCE:
++        case NPC_WINTERGRASP_SIEGE_ENGINE_HORDE:
++        case NPC_WINTERGRASP_CATAPULT:
++        case NPC_WINTERGRASP_DEMOLISHER:
++            if (FindAndRemoveVehicleFromList(creature))
++                UpdateVehicleCountWG();
++            break;
++        default:
++            break;
++    }
+ }
+ 
+ void BattlefieldWG::OnGameObjectCreate(GameObject* go)
+@@ -849,7 +844,7 @@ bool BattlefieldWG::FindAndRemoveVehicleFromList(Unit* vehicle)
+     {
+         if (Vehicles[i].find(vehicle->GetGUID()) != Vehicles[i].end())
+         {
+-            //Vehicles[i].erase(vehicle->GetGUID());
++            Vehicles[i].erase(vehicle->GetGUID());
+             if (i == TEAM_HORDE)
+                 UpdateData(BATTLEFIELD_WG_DATA_VEHICLE_H, -1);
+             else
 diff --git a/modules/mod-playerbots/src/Ai/Base/ActionContext.h b/modules/mod-playerbots/src/Ai/Base/ActionContext.h
-index 229f1b2..f0123c8 100644
+index 7e1bb342..8be8b8dd 100644
 --- a/modules/mod-playerbots/src/Ai/Base/ActionContext.h
 +++ b/modules/mod-playerbots/src/Ai/Base/ActionContext.h
-@@ -30,6 +30,7 @@
+@@ -31,6 +31,7 @@
  #include "FollowActions.h"
- #include "GenericActions.h"
+ #include "FoodActions.h"
  #include "GenericSpellActions.h"
 +#include "WintergraspSiegeStrategy.h"
  #include "GiveItemAction.h"
  #include "GreetAction.h"
  #include "GuildAcceptAction.h"
-@@ -237,6 +238,7 @@ public:
+@@ -243,6 +244,7 @@ public:
          creators["steam blast"] = &ActionContext::steam_blast;
          creators["napalm"] = &ActionContext::napalm;
          creators["fire cannon"] = &ActionContext::fire_cannon;
@@ -18,7 +102,7 @@ index 229f1b2..f0123c8 100644
          creators["incendiary rocket"] = &ActionContext::incendiary_rocket;
          creators["rocket blast"] = &ActionContext::rocket_blast;
          creators["blade salvo"] = &ActionContext::blade_salvo;
-@@ -444,6 +446,7 @@ private:
+@@ -455,6 +457,7 @@ private:
      static Action* steam_rush(PlayerbotAI* botAI) { return new CastSteamRushAction(botAI); }
      static Action* napalm(PlayerbotAI* botAI) { return new CastNapalmAction(botAI); }
      static Action* fire_cannon(PlayerbotAI* botAI) { return new CastFireCannonAction(botAI); }
@@ -27,10 +111,10 @@ index 229f1b2..f0123c8 100644
      static Action* rocket_blast(PlayerbotAI* botAI) { return new CastRocketBlastAction(botAI); }
      static Action* glaive_throw(PlayerbotAI* botAI) { return new CastGlaiveThrowAction(botAI); }
 diff --git a/modules/mod-playerbots/src/Ai/Base/Actions/MovementActions.cpp b/modules/mod-playerbots/src/Ai/Base/Actions/MovementActions.cpp
-index 192a8ba..f025f6e 100644
+index e69060bb..b673ad1b 100644
 --- a/modules/mod-playerbots/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/modules/mod-playerbots/src/Ai/Base/Actions/MovementActions.cpp
-@@ -200,6 +200,66 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
+@@ -198,6 +198,66 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
          float distance = vehicleBase->GetExactDist(x, y, z);  // use vehicle distance, not bot
          if (distance > 0.01f)
          {
@@ -96,15 +180,15 @@ index 192a8ba..f025f6e 100644
 +
              DoMovePoint(vehicleBase, x, y, z, generatePath, backwards);
              float speed = backwards ? vehicleBase->GetSpeed(MOVE_RUN_BACK) : vehicleBase->GetSpeed(MOVE_RUN);
-             float delay = 1000.0f * (distance / speed);
+             float delay = IN_MILLISECONDS * (distance / speed);
 diff --git a/modules/mod-playerbots/src/Ai/Base/Actions/ReleaseSpiritAction.cpp b/modules/mod-playerbots/src/Ai/Base/Actions/ReleaseSpiritAction.cpp
-index 78897c0..dd89362 100644
+index 79a806d4..cca095ac 100644
 --- a/modules/mod-playerbots/src/Ai/Base/Actions/ReleaseSpiritAction.cpp
 +++ b/modules/mod-playerbots/src/Ai/Base/Actions/ReleaseSpiritAction.cpp
 @@ -15,6 +15,20 @@
+ #include "PlayerbotTextMgr.h"
+ #include "Playerbots.h"
  #include "ServerFacade.h"
- #include "Corpse.h"
- #include "Log.h"
 +#include "Battlefield.h"
 +#include "BattlefieldMgr.h"
 +
@@ -122,7 +206,7 @@ index 78897c0..dd89362 100644
  
  // ReleaseSpiritAction implementation
  bool ReleaseSpiritAction::Execute(Event event)
-@@ -83,6 +97,11 @@ void ReleaseSpiritAction::LogRelease(const std::string& releaseMsg) const
+@@ -87,6 +101,11 @@ void ReleaseSpiritAction::LogRelease(std::string const& releaseMsg) const
  // AutoReleaseSpiritAction implementation
  bool AutoReleaseSpiritAction::Execute(Event /*event*/)
  {
@@ -134,7 +218,7 @@ index 78897c0..dd89362 100644
      IncrementDeathCount();
      bot->DurabilityRepairAll(false, 1.0f, false);
      LogRelease("auto released");
-@@ -107,6 +126,11 @@ bool AutoReleaseSpiritAction::isUseful()
+@@ -111,6 +130,11 @@ bool AutoReleaseSpiritAction::isUseful()
      if (!bot->isDead() || bot->InArena())
          return false;
  
@@ -146,7 +230,7 @@ index 78897c0..dd89362 100644
      if (bot->InBattleground())
          return ShouldDelayBattlegroundRelease();
  
-@@ -166,6 +190,45 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
+@@ -168,6 +192,45 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
      return true;
  }
  
@@ -193,7 +277,7 @@ index 78897c0..dd89362 100644
  {
      if (!bot->GetGroup())
 diff --git a/modules/mod-playerbots/src/Ai/Base/Actions/ReleaseSpiritAction.h b/modules/mod-playerbots/src/Ai/Base/Actions/ReleaseSpiritAction.h
-index ac3fd99..7ff9449 100644
+index 9662f263..875e30bc 100644
 --- a/modules/mod-playerbots/src/Ai/Base/Actions/ReleaseSpiritAction.h
 +++ b/modules/mod-playerbots/src/Ai/Base/Actions/ReleaseSpiritAction.h
 @@ -36,6 +36,7 @@ public:
@@ -205,13 +289,13 @@ index ac3fd99..7ff9449 100644
      bool ShouldDelayBattlegroundRelease() const;
  
 diff --git a/modules/mod-playerbots/src/Ai/Base/Actions/ReviveFromCorpseAction.cpp b/modules/mod-playerbots/src/Ai/Base/Actions/ReviveFromCorpseAction.cpp
-index 9831746..50772fa 100644
+index 9b3c5fbf..6ab56156 100644
 --- a/modules/mod-playerbots/src/Ai/Base/Actions/ReviveFromCorpseAction.cpp
 +++ b/modules/mod-playerbots/src/Ai/Base/Actions/ReviveFromCorpseAction.cpp
-@@ -15,9 +15,27 @@
+@@ -14,6 +14,19 @@
+ #include "Playerbots.h"
  #include "RandomPlayerbotMgr.h"
  #include "ServerFacade.h"
- #include "Corpse.h"
 +#include "Battlefield.h"
 +#include "BattlefieldMgr.h"
 +
@@ -226,8 +310,12 @@ index 9831746..50772fa 100644
 +    }
 +}
  
- bool ReviveFromCorpseAction::Execute(Event event)
- {
+ // Top of the default start-zone brackets (Playerbots.ZoneBracket.*).
+ constexpr uint32 START_ZONE_GRAVEYARD_MAX_LEVEL = 12;
+@@ -24,6 +37,11 @@ bool ReviveFromCorpseAction::Execute(Event event)
+     if (bot->InBattleground())
+         return false;
+ 
 +    // Wintergrasp/battlefield: revival is handled by the spirit-healer mass-res — don't reclaim
 +    // the corpse (which would resurrect the bot out in enemy territory where it died).
 +    if (!bot->InBattleground() && InActiveBattlefield(bot))
@@ -236,7 +324,7 @@ index 9831746..50772fa 100644
      Player* groupLeader = botAI->GetGroupLeader();
      Corpse* corpse = bot->GetCorpse();
  
-@@ -77,7 +95,7 @@ bool ReviveFromCorpseAction::Execute(Event event)
+@@ -81,7 +99,7 @@ bool ReviveFromCorpseAction::Execute(Event event)
  
  bool FindCorpseAction::Execute(Event /*event*/)
  {
@@ -245,7 +333,7 @@ index 9831746..50772fa 100644
          return false;
  
      Player* groupLeader = botAI->GetGroupLeader();
-@@ -200,7 +218,7 @@ bool FindCorpseAction::Execute(Event /*event*/)
+@@ -204,7 +222,7 @@ bool FindCorpseAction::Execute(Event /*event*/)
  
  bool FindCorpseAction::isUseful()
  {
@@ -256,10 +344,10 @@ index 9831746..50772fa 100644
      return bot->GetCorpse();
 diff --git a/modules/mod-playerbots/src/Ai/Base/Strategy/WintergraspSiegeStrategy.cpp b/modules/mod-playerbots/src/Ai/Base/Strategy/WintergraspSiegeStrategy.cpp
 new file mode 100644
-index 0000000..748c96d
+index 00000000..98392004
 --- /dev/null
 +++ b/modules/mod-playerbots/src/Ai/Base/Strategy/WintergraspSiegeStrategy.cpp
-@@ -0,0 +1,676 @@
+@@ -0,0 +1,677 @@
 +#include "WintergraspSiegeStrategy.h"
 +
 +#include "Playerbots.h"
@@ -277,6 +365,7 @@ index 0000000..748c96d
 +#include "MotionMaster.h"
 +#include "PathGenerator.h"
 +#include "Player.h"
++#include "SpellHistory.h"
 +#include "Timer.h"
 +
 +#include <list>
@@ -890,7 +979,7 @@ index 0000000..748c96d
 +    // (~250-500ms) and an unconditional CastVehicleSpell interrupts CURRENT_GENERIC_SPELL —
 +    // self-cancelling the boulder mid-windup (a "fires but nothing ever lands" loop that no
 +    // reposition can fix). Wait out the current cast and the throw cooldown instead.
-+    if (veh->GetCurrentSpell(CURRENT_GENERIC_SPELL) || veh->HasSpellCooldown(SPELL_HURL_BOULDER))
++    if (veh->GetCurrentSpell(CURRENT_GENERIC_SPELL) || veh->GetSpellHistory()->HasCooldown(SPELL_HURL_BOULDER))
 +        return true;
 +
 +    // Aim: set "bg siege" to the wall, then fire with the vehicle base as target so the projectile
@@ -938,7 +1027,7 @@ index 0000000..748c96d
 +}
 diff --git a/modules/mod-playerbots/src/Ai/Base/Strategy/WintergraspSiegeStrategy.h b/modules/mod-playerbots/src/Ai/Base/Strategy/WintergraspSiegeStrategy.h
 new file mode 100644
-index 0000000..8c91c9b
+index 00000000..8c91c9be
 --- /dev/null
 +++ b/modules/mod-playerbots/src/Ai/Base/Strategy/WintergraspSiegeStrategy.h
 @@ -0,0 +1,44 @@
@@ -987,7 +1076,7 @@ index 0000000..8c91c9b
 +
 +#endif
 diff --git a/modules/mod-playerbots/src/Ai/Base/StrategyContext.h b/modules/mod-playerbots/src/Ai/Base/StrategyContext.h
-index f60c00d..766f708 100644
+index 1bf50770..9c7e48e1 100644
 --- a/modules/mod-playerbots/src/Ai/Base/StrategyContext.h
 +++ b/modules/mod-playerbots/src/Ai/Base/StrategyContext.h
 @@ -10,6 +10,7 @@
@@ -997,8 +1086,8 @@ index f60c00d..766f708 100644
 +#include "WintergraspSiegeStrategy.h"
  #include "CastTimeStrategy.h"
  #include "ChatCommandHandlerStrategy.h"
- #include "ConserveManaStrategy.h"
-@@ -107,6 +108,7 @@ public:
+ #include "CombatStrategy.h"
+@@ -110,6 +111,7 @@ public:
          creators["arathi"] = &StrategyContext::arathi;
          creators["eye"] = &StrategyContext::eye;
          creators["isle"] = &StrategyContext::isle;
@@ -1006,7 +1095,7 @@ index f60c00d..766f708 100644
          creators["arena"] = &StrategyContext::arena;
          creators["mount"] = &StrategyContext::mount;
          creators["rtsc"] = &StrategyContext::rtsc;
-@@ -182,6 +184,7 @@ private:
+@@ -186,6 +188,7 @@ private:
      static Strategy* arathi(PlayerbotAI* botAI) { return new ArathiStrategy(botAI); }
      static Strategy* eye(PlayerbotAI* botAI) { return new EyeStrategy(botAI); }
      static Strategy* isle(PlayerbotAI* botAI) { return new IsleStrategy(botAI); }
@@ -1015,18 +1104,18 @@ index f60c00d..766f708 100644
      static Strategy* rtsc(PlayerbotAI* botAI) { return new RTSCStrategy(botAI); }
      static Strategy* attack_tagged(PlayerbotAI* botAI) { return new AttackTaggedStrategy(botAI); }
 diff --git a/modules/mod-playerbots/src/Ai/Base/TriggerContext.h b/modules/mod-playerbots/src/Ai/Base/TriggerContext.h
-index c823926..4c902c5 100644
+index cc725af7..9bce7590 100644
 --- a/modules/mod-playerbots/src/Ai/Base/TriggerContext.h
 +++ b/modules/mod-playerbots/src/Ai/Base/TriggerContext.h
-@@ -17,6 +17,7 @@
- #include "NewRpgStrategy.h"
+@@ -20,6 +20,7 @@
  #include "NewRpgTriggers.h"
+ #include "PullTriggers.h"
  #include "PvpTriggers.h"
 +#include "WintergraspSiegeStrategy.h"
- #include "PullTriggers.h"
+ #include "RangeTriggers.h"
  #include "RpgTriggers.h"
  #include "RtiTriggers.h"
-@@ -202,6 +203,7 @@ public:
+@@ -208,6 +209,7 @@ public:
  
          creators["vehicle near"] = &TriggerContext::vehicle_near;
          creators["in vehicle"] = &TriggerContext::in_vehicle;
@@ -1034,7 +1123,7 @@ index c823926..4c902c5 100644
  
          creators["need world buff"] = &TriggerContext::need_world_buff;
          creators["falling"] = &TriggerContext::falling;
-@@ -416,6 +418,7 @@ private:
+@@ -424,6 +426,7 @@ private:
      static Trigger* at_dark_portal_outland(PlayerbotAI* botAI) { return new AtDarkPortalOutlandTrigger(botAI); }
      static Trigger* at_dark_portal_azeroth(PlayerbotAI* botAI) { return new AtDarkPortalAzerothTrigger(botAI); }
      static Trigger* in_vehicle(PlayerbotAI* botAI) { return new InVehicleTrigger(botAI); }
@@ -1043,10 +1132,10 @@ index c823926..4c902c5 100644
      static Trigger* near_dark_portal(PlayerbotAI* botAI) { return new NearDarkPortalTrigger(botAI); }
      static Trigger* need_world_buff(PlayerbotAI* botAI) { return new NeedWorldBuffTrigger(botAI); }
 diff --git a/modules/mod-playerbots/src/Bot/Factory/AiFactory.cpp b/modules/mod-playerbots/src/Bot/Factory/AiFactory.cpp
-index ba8e726..8dcb603 100644
+index 3d393d8a..807ad341 100644
 --- a/modules/mod-playerbots/src/Bot/Factory/AiFactory.cpp
 +++ b/modules/mod-playerbots/src/Bot/Factory/AiFactory.cpp
-@@ -495,6 +495,18 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
+@@ -497,6 +497,18 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
          engine->removeStrategy("threat", false);
          engine->addStrategy("boost", false);
      }
@@ -1065,7 +1154,7 @@ index ba8e726..8dcb603 100644
  }
  
  Engine* AiFactory::createCombatEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* aiObjectContext)
-@@ -726,6 +738,12 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
+@@ -722,6 +734,12 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
              nonCombatEngine->removeStrategy("travel", false);
              nonCombatEngine->removeStrategy("rpg", false);
              nonCombatEngine->removeStrategy("grind", false);
@@ -1079,12 +1168,12 @@ index ba8e726..8dcb603 100644
      }
  }
 diff --git a/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp b/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp
-index 628e4c1..6c1402f 100644
+index 72b7a924..6f29ef4b 100644
 --- a/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp
 +++ b/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp
-@@ -442,6 +442,13 @@ void PlayerbotAI::UpdateAIGroupMaster()
+@@ -538,6 +538,13 @@ void PlayerbotAI::UpdateAIGroupMaster()
  
-     if (!master || (masterBotAI && !masterBotAI->IsRealPlayer()))
+     if (!master || (masterBotAI && !IsSelfBot(master)))
      {
 +        // Never ACQUIRE a master through a battlefield-managed raid: Wintergrasp auto-groups
 +        // every war participant, so a real player joining the battle would instantly become
@@ -1096,26 +1185,26 @@ index 628e4c1..6c1402f 100644
          Player* newMaster = FindNewMaster();
          if (newMaster)
          {
-@@ -1528,7 +1535,13 @@ void PlayerbotAI::DoNextAction(bool min)
+@@ -1656,7 +1663,13 @@ void PlayerbotAI::DoNextAction(bool min)
  
      if (minimal)
      {
--        if (!bot->isAFK() && !bot->InBattleground() && !HasRealPlayerMaster())
+-        if (!bot->isAFK() && !bot->InBattleground() && !HasGameClientMaster())
 +        // Wintergrasp bots: never self-AFK a battlefield-war participant. The WG battle kicks AFK
 +        // players out of the zone every 20s and the director just teleports fresh ones in — a
 +        // raid/zone revolving door (runtime-observed churn). WG is a Battlefield, not a
 +        // Battleground, so the InBattleground() guard above doesn't cover it.
 +        Battlefield* wgBf = sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId());
 +        bool inBattlefieldWar = wgBf && wgBf->IsWarTime();
-+        if (!bot->isAFK() && !bot->InBattleground() && !inBattlefieldWar && !HasRealPlayerMaster())
++        if (!bot->isAFK() && !bot->InBattleground() && !inBattlefieldWar && !HasGameClientMaster())
              bot->ToggleAFK();
  
-         SetNextCheckDelay(sPlayerbotAIConfig.passiveDelay);
+         SetNextCheckDelay(sPlayerbotAIConfig.PassiveDelay);
 diff --git a/modules/mod-playerbots/src/Bot/RandomPlayerbotMgr.cpp b/modules/mod-playerbots/src/Bot/RandomPlayerbotMgr.cpp
-index 8b88bfc..9b2822b 100644
+index 22a7053a..c43331f6 100644
 --- a/modules/mod-playerbots/src/Bot/RandomPlayerbotMgr.cpp
 +++ b/modules/mod-playerbots/src/Bot/RandomPlayerbotMgr.cpp
-@@ -2610,7 +2610,9 @@ void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
+@@ -2993,7 +2993,9 @@ void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
              PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
              if (botAI && member == player && (!botAI->GetMaster() || GET_PLAYERBOT_AI(botAI->GetMaster())))
              {
@@ -1126,86 +1215,3 @@ index 8b88bfc..9b2822b 100644
                  {
                      botAI->SetMaster(player);
                      botAI->ResetStrategies();
-diff --git a/src/server/game/Battlefield/Zones/BattlefieldWG.cpp b/src/server/game/Battlefield/Zones/BattlefieldWG.cpp
-index 4ec8f9a3..e6110050 100644
---- a/src/server/game/Battlefield/Zones/BattlefieldWG.cpp
-+++ b/src/server/game/Battlefield/Zones/BattlefieldWG.cpp
-@@ -248,6 +248,11 @@ bool BattlefieldWG::Update(uint32 diff)
- 
- void BattlefieldWG::OnBattleStart()
- {
-+    // A relic win sets IsRelicInteractible (last-door Destroyed handler) but nothing clears
-+    // it before the NEXT battle in the same uptime — only SetupBattlefield (server startup)
-+    // does. Every post-win battle would otherwise start "relic open".
-+    SetRelicInteractible(false);
-+
-     // Spawn titan relic
-     GameObject* go = SpawnGameObject(GO_WINTERGRASP_TITAN_S_RELIC, 5440.37890625f, 2840.493408203125f, 430.2816162109375, 4.45059061050415039f); // VerifiedBuild 51943
-     if (go)
-@@ -691,37 +696,27 @@ void BattlefieldWG::OnCreatureCreate(Creature* creature)
-     }
- }
- 
--void BattlefieldWG::OnCreatureRemove(Creature*  /*creature*/)
-+void BattlefieldWG::OnCreatureRemove(Creature* creature)
- {
--    /* possibly can be used later
--        if (IsWarTime())
--        {
--            switch (creature->GetEntry())
--            {
--                case NPC_WINTERGRASP_SIEGE_ENGINE_ALLIANCE:
--                case NPC_WINTERGRASP_SIEGE_ENGINE_HORDE:
--                case NPC_WINTERGRASP_CATAPULT:
--                case NPC_WINTERGRASP_DEMOLISHER:
--                {
--                    uint8 team;
--                    if (creature->GetFaction() == WintergraspFaction[TEAM_ALLIANCE])
--                        team = TEAM_ALLIANCE;
--                    else if (creature->GetFaction() == WintergraspFaction[TEAM_HORDE])
--                        team = TEAM_HORDE;
--                    else
--                        return;
--
--                    Vehicles[team].erase(creature->GetGUID());
--                    if (team == TEAM_HORDE)
--                        UpdateData(BATTLEFIELD_WG_DATA_VEHICLE_H, -1);
--                    else
--                        UpdateData(BATTLEFIELD_WG_DATA_VEHICLE_A, -1);
--                    UpdateVehicleCountWG();
--
--                    break;
--                }
--            }
--        }*/
-+    // mod-wintergrasp-bots (Fix 2a): the core previously decremented the vehicle cap ONLY on
-+    // death (OnUnitDeath). A siege vehicle that DESPAWNS without dying (TempSummon timer,
-+    // summoner logout, reaped wreck) leaked its cap slot for the rest of the battle. Free the
-+    // slot on removal too. FindAndRemoveVehicleFromList now erases the GUID, so death + despawn
-+    // cannot double-decrement the same vehicle.
-+    if (!IsWarTime())
-+        return;
-+    switch (creature->GetEntry())
-+    {
-+        case NPC_WINTERGRASP_SIEGE_ENGINE_ALLIANCE:
-+        case NPC_WINTERGRASP_SIEGE_ENGINE_HORDE:
-+        case NPC_WINTERGRASP_CATAPULT:
-+        case NPC_WINTERGRASP_DEMOLISHER:
-+            if (FindAndRemoveVehicleFromList(creature))
-+                UpdateVehicleCountWG();
-+            break;
-+        default:
-+            break;
-+    }
- }
- 
- void BattlefieldWG::OnGameObjectCreate(GameObject* go)
-@@ -833,7 +828,7 @@ bool BattlefieldWG::FindAndRemoveVehicleFromList(Unit* vehicle)
-     {
-         if (Vehicles[i].find(vehicle->GetGUID()) != Vehicles[i].end())
-         {
--            //Vehicles[i].erase(vehicle->GetGUID());
-+            Vehicles[i].erase(vehicle->GetGUID());
-             if (i == TEAM_HORDE)
-                 UpdateData(BATTLEFIELD_WG_DATA_VEHICLE_H, -1);
-             else

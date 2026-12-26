@@ -1,0 +1,89 @@
+# 0019 (rebased): based on indprog c21dadb
+diff --git a/modules/mod-individual-progression/src/IndividualProgressionPlayer.cpp b/modules/mod-individual-progression/src/IndividualProgressionPlayer.cpp
+index e3c5f17..565d883 100644
+--- a/modules/mod-individual-progression/src/IndividualProgressionPlayer.cpp
++++ b/modules/mod-individual-progression/src/IndividualProgressionPlayer.cpp
+@@ -624,16 +624,7 @@ public:
+                 return false;
+             }
+         }
+-        if (mapid == MAP_AHN_QIRAJ_TEMPLE && !sIndividualProgression->hasPassedProgression(player, PROGRESSION_PRE_AQ))
+-        {
+-            ChatHandler(player->GetSession()).PSendSysMessage("Progression Level Required = |cff00ffff{}|r", PROGRESSION_PRE_AQ);
+-            return false;
+-        }
+-        if (mapid == MAP_RUINS_OF_AHN_QIRAJ && !sIndividualProgression->hasPassedProgression(player, PROGRESSION_PRE_AQ))
+-        {
+-            ChatHandler(player->GetSession()).PSendSysMessage("Progression Level Required = |cff00ffff{}|r", PROGRESSION_PRE_AQ);
+-            return false;
+-        }
++        // [local patch 0019] AQ20/AQ40 entry no longer gated by per-character progression.
+         if (mapid == MAP_OUTLAND)
+         {
+             if (!sIndividualProgression->hasPassedProgression(player, PROGRESSION_PRE_TBC))
+diff --git a/modules/mod-individual-progression/src/vanillaScripts/aq_scripts.cpp b/modules/mod-individual-progression/src/vanillaScripts/aq_scripts.cpp
+index 67549e5..1be3dac 100644
+--- a/modules/mod-individual-progression/src/vanillaScripts/aq_scripts.cpp
++++ b/modules/mod-individual-progression/src/vanillaScripts/aq_scripts.cpp
+@@ -269,6 +269,7 @@ public:
+         uint32 eventTimer;
+         uint32 eventStep;
+         uint32 eventStage;
++        bool gatesAutoOpened = false; // [local patch 0019]
+ 
+         GameObject* go_aq_barrier;
+         GameObject* go_aq_gate_runes;
+@@ -287,6 +288,11 @@ public:
+ 
+         void UpdateAI(uint32 diff) override
+         {
++            // [local patch 0019] Keep the AQ gate permanently open: open it as soon as the gate objects
++            // are loaded (state is not persisted across restarts/grid reloads), retry until found.
++            if (!gatesAutoOpened)
++                gatesAutoOpened = OpenGate(nullptr, false);
++
+             if (eventTimer)
+             {
+                 if (eventTimer <= diff)
+@@ -361,8 +367,8 @@ public:
+ 
+         void HandleWarStage()
+         {
+-            // Not handled in Individual Progression, so we go right to resetting the gate timer
+-            NextStage(5 * MINUTE * IN_MILLISECONDS);
++            // [local patch 0019] Do not schedule the reset: the gate stays open permanently.
++            eventTimer = 0;
+         }
+ 
+         void ResetAQGates()
+@@ -381,7 +387,7 @@ public:
+             eventStage = STAGE_OPEN_GATES; // Reset to the initial stage for potential future events
+         }
+ 
+-        void OpenGate(Player* player, bool announce)
++        bool OpenGate(Player* player, bool announce)
+         {
+             go_aq_barrier = GetClosestGameObjectWithEntry(me, GO_GATE_OF_AHN_QIRAJ, 150);
+             go_aq_gate_runes = GetClosestGameObjectWithEntry(me, GO_GLYPH_OF_AHN_QIRAJ, 150);
+@@ -389,17 +395,18 @@ public:
+             //            go_aq_ghost_gate = GetClosestGameObjectWithEntry(me, GO_AQ_GHOST_GATE, 150);
+ 
+             if (!go_aq_barrier || !go_aq_gate_runes || !go_aq_gate_roots)
+-                return;
++                return false;
+ 
+             // The door is already open - don't open it again
+             if (go_aq_barrier->GetGoState() == GO_STATE_ACTIVE)
+-                return;
++                return true;
+ 
+-            if (announce)
++            if (announce && player)
+                 player->GetMap()->SendZoneText(GLOBAL_TEXT_CHAMPION, player->GetName().c_str());
+ 
+             eventTimer += 1000;
+             eventStage = STAGE_OPEN_GATES;
++            return true;
+         }
+     };
+ 

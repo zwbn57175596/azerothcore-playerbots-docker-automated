@@ -1,0 +1,26 @@
+# 0020: indprog molten core -> SpellHistory API (core #28578). Based on core 03fe79587 / indprog c21dadb
+diff --git a/modules/mod-individual-progression/src/vanillaScripts/instance_molten_core.cpp b/modules/mod-individual-progression/src/vanillaScripts/instance_molten_core.cpp
+index 1e5c8ad..6633808 100644
+--- a/modules/mod-individual-progression/src/vanillaScripts/instance_molten_core.cpp
++++ b/modules/mod-individual-progression/src/vanillaScripts/instance_molten_core.cpp
+@@ -26,6 +26,7 @@
+ #include "GridNotifiersImpl.h"
+ #include "ObjectDefines.h"
+ #include "ObjectMgr.h"
++#include "SpellHistory.h"
+ #include "molten_core.h"
+ 
+ #include "ProgressionSystem.h"
+@@ -513,10 +514,10 @@ public:
+             instance->DoAction(ACTION_CHECK_RUNES);
+         }
+ 
+-        if (uint32 cooldown = player->GetSpellCooldownDelay(SPELL_AQUAL_QUINTESSENCE))
++        if (player->GetSpellHistory()->HasCooldown(SPELL_AQUAL_QUINTESSENCE))
+         {
+             int32 cooldownredux = sConfigMgr->GetOption<int>("IndividualProgression.MoltenCore.AqualEssenceCooldownReduction", 0);
+-            player->ModifySpellCooldown(SPELL_AQUAL_QUINTESSENCE, -(cooldownredux * MINUTE * IN_MILLISECONDS));
++            player->GetSpellHistory()->ModifyCooldown(SPELL_AQUAL_QUINTESSENCE, -(cooldownredux * MINUTE * IN_MILLISECONDS));
+         }
+ 
+         return true;

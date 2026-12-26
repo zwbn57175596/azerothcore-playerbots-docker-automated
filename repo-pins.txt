@@ -17,5 +17,6 @@
 # 0009 (CanEquipNewItem probe leak) was RETIRED — upstream merged the identical RemoveFromUpdateQueueOf
 # fix. 0004/0007/0012/0016 were regenerated for context drift. To take upstream later: comment out
 # the pin(s), run ./update.sh, regenerate any patch that aborts, test, then re-pin at new tips.
-azerothcore-wotlk 190184a04539937a617bf033e39378196c0c63f5
-mod-playerbots ba46fcdecde3d0c6c2f244fcb3ea862430b6ae5b
+azerothcore-wotlk 03fe795879c9b076116d7fcbc19499dfc871a48c
+mod-playerbots b239315262c40ddb968ed6f14878aded345e908a
+mod-individual-progression c21dadbdd30c85b996921081708f3a5a9efc9e6f

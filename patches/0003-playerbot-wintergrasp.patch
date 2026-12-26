@@ -1,6 +1,7 @@
+# Rebased onto core 03fe79587 / playerbots b2393152
 diff --git a/modules/mod-playerbots/src/Ai/Base/Actions/AcceptWintergraspInvitationAction.cpp b/modules/mod-playerbots/src/Ai/Base/Actions/AcceptWintergraspInvitationAction.cpp
 new file mode 100644
-index 0000000..cff4a7f
+index 00000000..cff4a7f1
 --- /dev/null
 +++ b/modules/mod-playerbots/src/Ai/Base/Actions/AcceptWintergraspInvitationAction.cpp
 @@ -0,0 +1,33 @@
@@ -39,7 +40,7 @@ index 0000000..cff4a7f
 +}
 diff --git a/modules/mod-playerbots/src/Ai/Base/Actions/AcceptWintergraspInvitationAction.h b/modules/mod-playerbots/src/Ai/Base/Actions/AcceptWintergraspInvitationAction.h
 new file mode 100644
-index 0000000..32456d9
+index 00000000..32456d95
 --- /dev/null
 +++ b/modules/mod-playerbots/src/Ai/Base/Actions/AcceptWintergraspInvitationAction.h
 @@ -0,0 +1,29 @@
@@ -73,10 +74,10 @@ index 0000000..32456d9
 +
 +#endif
 diff --git a/modules/mod-playerbots/src/Ai/Base/Strategy/WorldPacketHandlerStrategy.cpp b/modules/mod-playerbots/src/Ai/Base/Strategy/WorldPacketHandlerStrategy.cpp
-index 63a6a43..0f002f8 100644
+index 234c957b..b18cbb55 100644
 --- a/modules/mod-playerbots/src/Ai/Base/Strategy/WorldPacketHandlerStrategy.cpp
 +++ b/modules/mod-playerbots/src/Ai/Base/Strategy/WorldPacketHandlerStrategy.cpp
-@@ -53,6 +53,8 @@ void WorldPacketHandlerStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
+@@ -54,6 +54,8 @@ void WorldPacketHandlerStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
      triggers.push_back(new TriggerNode("arena team invite", { NextAction("arena team accept", relevance) }));
      //triggers.push_back(new TriggerNode("no non bot players around", { NextAction("delay", relevance) }));
      triggers.push_back(new TriggerNode("bg status", { NextAction("bg status", relevance) }));
@@ -86,7 +87,7 @@ index 63a6a43..0f002f8 100644
      triggers.push_back(
          new TriggerNode("levelup", { NextAction("auto maintenance on levelup", relevance + 3) }));
 diff --git a/modules/mod-playerbots/src/Ai/Base/WorldPacketActionContext.h b/modules/mod-playerbots/src/Ai/Base/WorldPacketActionContext.h
-index f94ed6e..1bc748d 100644
+index 68c3cacd..bc4c231b 100644
 --- a/modules/mod-playerbots/src/Ai/Base/WorldPacketActionContext.h
 +++ b/modules/mod-playerbots/src/Ai/Base/WorldPacketActionContext.h
 @@ -8,6 +8,7 @@
@@ -97,7 +98,7 @@ index f94ed6e..1bc748d 100644
  #include "AcceptDuelAction.h"
  #include "AcceptInvitationAction.h"
  #include "AcceptQuestAction.h"
-@@ -112,6 +113,8 @@ public:
+@@ -115,6 +116,8 @@ public:
          creators["lfg teleport"] = &WorldPacketActionContext::lfg_teleport;
          creators["see spell"] = &WorldPacketActionContext::see_spell;
          creators["arena team accept"] = &WorldPacketActionContext::arena_team_accept;
@@ -106,7 +107,7 @@ index f94ed6e..1bc748d 100644
      }
  
  private:
-@@ -178,6 +181,8 @@ private:
+@@ -183,6 +186,8 @@ private:
      static Action* lfg_join(PlayerbotAI* botAI) { return new LfgJoinAction(botAI); }
      static Action* see_spell(PlayerbotAI* botAI) { return new SeeSpellAction(botAI); }
      static Action* arena_team_accept(PlayerbotAI* botAI) { return new ArenaTeamAcceptAction(botAI); }
@@ -116,10 +117,10 @@ index f94ed6e..1bc748d 100644
  
  #endif
 diff --git a/modules/mod-playerbots/src/Ai/Base/WorldPacketTriggerContext.h b/modules/mod-playerbots/src/Ai/Base/WorldPacketTriggerContext.h
-index cf8445b..519f490 100644
+index 43c5c545..ffc407dc 100644
 --- a/modules/mod-playerbots/src/Ai/Base/WorldPacketTriggerContext.h
 +++ b/modules/mod-playerbots/src/Ai/Base/WorldPacketTriggerContext.h
-@@ -65,6 +65,8 @@ public:
+@@ -66,6 +66,8 @@ public:
          creators["lfg teleport"] = &WorldPacketTriggerContext::lfg_teleport;
          creators["inventory change failure"] = &WorldPacketTriggerContext::inventory_change_failure;
          creators["bg status"] = &WorldPacketTriggerContext::bg_status;
@@ -128,7 +129,7 @@ index cf8445b..519f490 100644
          creators["levelup"] = &WorldPacketTriggerContext::levelup;
          creators["xpgain"] = &WorldPacketTriggerContext::xpgain;
          creators["see spell"] = &WorldPacketTriggerContext::seespell;
-@@ -126,6 +128,8 @@ private:
+@@ -127,6 +129,8 @@ private:
      static Trigger* loot_roll(PlayerbotAI* botAI) { return new WorldPacketTrigger(botAI, "loot roll"); }
      static Trigger* taxi(PlayerbotAI* botAI) { return new WorldPacketTrigger(botAI, "activate taxi"); }
      static Trigger* bg_status(PlayerbotAI* botAI) { return new WorldPacketTrigger(botAI, "bg status"); }
@@ -138,7 +139,7 @@ index cf8445b..519f490 100644
      static Trigger* xpgain(PlayerbotAI* botAI) { return new WorldPacketTrigger(botAI, "xpgain"); }
      static Trigger* petition_offer(PlayerbotAI* botAI) { return new WorldPacketTrigger(botAI, "petition offer"); }
 diff --git a/modules/mod-playerbots/src/Bot/Factory/AiFactory.cpp b/modules/mod-playerbots/src/Bot/Factory/AiFactory.cpp
-index c895385..ba8e726 100644
+index 1f66ef29..3d393d8a 100644
 --- a/modules/mod-playerbots/src/Bot/Factory/AiFactory.cpp
 +++ b/modules/mod-playerbots/src/Bot/Factory/AiFactory.cpp
 @@ -5,6 +5,8 @@
@@ -147,10 +148,10 @@ index c895385..ba8e726 100644
  #include "AiFactory.h"
 +#include "Battlefield.h"
 +#include "BattlefieldMgr.h"
- 
  #include "BattlegroundMgr.h"
  #include "DKAiObjectContext.h"
-@@ -710,6 +712,22 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
+ #include "DruidAiObjectContext.h"
+@@ -706,6 +708,22 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
              nonCombatEngine->removeStrategy("mount", false);
          }
      }
@@ -174,19 +175,19 @@ index c895385..ba8e726 100644
  
  Engine* AiFactory::createNonCombatEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* aiObjectContext)
 diff --git a/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp b/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp
-index ff9059b..8caa01e 100644
+index b3d9a905..72b7a924 100644
 --- a/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp
 +++ b/modules/mod-playerbots/src/Bot/PlayerbotAI.cpp
-@@ -11,6 +11,8 @@
- #include <string>
+@@ -6,6 +6,8 @@
  
+ #include "PlayerbotAI.h"
  #include "AiFactory.h"
 +#include "Battlefield.h"
 +#include "BattlefieldMgr.h"
  #include "BudgetValues.h"
  #include "ChannelMgr.h"
  #include "CharacterPackets.h"
-@@ -196,6 +198,8 @@ PlayerbotAI::PlayerbotAI(Player* bot)
+@@ -214,6 +216,8 @@ PlayerbotAI::PlayerbotAI(Player* bot)
      botOutgoingPacketHandlers.AddHandler(SMSG_DUEL_REQUESTED, "duel requested");
      botOutgoingPacketHandlers.AddHandler(SMSG_INVENTORY_CHANGE_FAILURE, "inventory change failure");
      botOutgoingPacketHandlers.AddHandler(SMSG_BATTLEFIELD_STATUS, "bg status");
@@ -195,7 +196,7 @@ index ff9059b..8caa01e 100644
      botOutgoingPacketHandlers.AddHandler(SMSG_LFG_ROLE_CHECK_UPDATE, "lfg role check");
      botOutgoingPacketHandlers.AddHandler(SMSG_LFG_PROPOSAL_UPDATE, "lfg proposal");
      botOutgoingPacketHandlers.AddHandler(SMSG_TEXT_EMOTE, "receive text emote");
-@@ -4629,6 +4633,17 @@ bool PlayerbotAI::AllowActive(ActivityType activityType)
+@@ -4794,6 +4798,17 @@ bool PlayerbotAI::AllowActive(ActivityType activityType)
      if (bot->InBattlegroundQueue())
          return true;
  
@@ -214,10 +215,10 @@ index ff9059b..8caa01e 100644
      if (sPlayerbotAIConfig.BotActiveAloneForceWhenInGuild)
      {
 diff --git a/modules/mod-playerbots/src/Bot/RandomPlayerbotMgr.cpp b/modules/mod-playerbots/src/Bot/RandomPlayerbotMgr.cpp
-index 6abae47..8b88bfc 100644
+index 48d8ae0d..22a7053a 100644
 --- a/modules/mod-playerbots/src/Bot/RandomPlayerbotMgr.cpp
 +++ b/modules/mod-playerbots/src/Bot/RandomPlayerbotMgr.cpp
-@@ -29,10 +29,26 @@
+@@ -25,10 +25,26 @@
  #include "MapMgr.h"
  #include "NewRpgInfo.h"
  #include "NewRpgStrategy.h"
@@ -244,7 +245,7 @@ index 6abae47..8b88bfc 100644
  #include "PlayerbotAIConfig.h"
  #include "PlayerbotFactory.h"
  #include "PlayerbotTextMgr.h"
-@@ -1456,6 +1472,9 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
+@@ -1665,6 +1681,9 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
      if (bot->InBattlegroundQueue())
          return false;
  
@@ -254,7 +255,7 @@ index 6abae47..8b88bfc 100644
       uint32 botId = bot->GetGUID().GetCounter();
  
      // if death revive
-@@ -1593,6 +1612,10 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>&
+@@ -1802,6 +1821,10 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>&
      if (bot->InBattleground() || bot->InArena())
          return;
  

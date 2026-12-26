@@ -1,0 +1,93 @@
+diff --git a/modules/mod-player-bot-level-brackets/src/mod-player-bot-level-brackets.cpp b/modules/mod-player-bot-level-brackets/src/mod-player-bot-level-brackets.cpp
+--- a/modules/mod-player-bot-level-brackets/src/mod-player-bot-level-brackets.cpp	2026-12-05 19:20:11.010493052 +0800
++++ b/modules/mod-player-bot-level-brackets/src/mod-player-bot-level-brackets.cpp	2026-12-05 19:20:11.017493312 +0800
+@@ -601,7 +601,7 @@
+  */
+ static void AdjustBotToRange(Player* bot, int targetRangeIndex, const LevelRangeConfig* factionRanges)
+ {
+-    if (!bot || !bot->IsInWorld() || !bot->GetSession() || bot->GetSession()->isLogingOut() || bot->IsDuringRemoveFromWorld())
++    if (!bot || !bot->IsInWorld() || !bot->GetSession() || bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld())
+     {
+         return;
+     }
+@@ -700,7 +700,7 @@
+  */
+ static bool BotInGuildWithRealPlayer(Player* bot)
+ {
+-    if (!bot || !bot->IsInWorld() || !bot->GetSession() || bot->GetSession()->isLogingOut() || bot->IsDuringRemoveFromWorld())
++    if (!bot || !bot->IsInWorld() || !bot->GetSession() || bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld())
+     {
+         return false;
+     }
+@@ -728,7 +728,7 @@
+  */
+ static bool BotInFriendList(Player* bot)
+ {
+-    if (!bot || !bot->IsInWorld() || !bot->GetSession() || bot->GetSession()->isLogingOut() || bot->IsDuringRemoveFromWorld())
++    if (!bot || !bot->IsInWorld() || !bot->GetSession() || bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld())
+     {
+         return false;
+     }
+@@ -889,7 +889,7 @@
+  */
+ static bool IsBotSafeForLevelReset(Player* bot)
+ {
+-    if (!bot || !bot->GetSession() || bot->GetSession()->isLogingOut() || bot->IsDuringRemoveFromWorld())
++    if (!bot || !bot->GetSession() || bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld())
+     {
+         if (g_BotDistFullDebugMode)
+         {
+@@ -1026,7 +1026,7 @@
+                 continue;
+             }
+ 
+-            if (!bot->IsInWorld() || !bot->GetSession() || bot->GetSession()->isLogingOut() || bot->IsDuringRemoveFromWorld())
++            if (!bot->IsInWorld() || !bot->GetSession() || bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld())
+             {
+                 it = g_PendingLevelResets.erase(it);
+                 continue;
+diff --git a/modules/mod-playerbot-chatter/src/PBChatterAmbient.cpp b/modules/mod-playerbot-chatter/src/PBChatterAmbient.cpp
+--- a/modules/mod-playerbot-chatter/src/PBChatterAmbient.cpp	2026-12-05 19:20:11.002492756 +0800
++++ b/modules/mod-playerbot-chatter/src/PBChatterAmbient.cpp	2026-12-05 19:20:11.015493238 +0800
+@@ -51,7 +51,7 @@
+     bool IsBot(Player* p)
+     {
+         PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+-        return ai && !ai->IsRealPlayer();
++        return ai && !IsSelfBot(p);
+     }
+ 
+     Player* FindByCounter(uint64_t counter)
+diff --git a/modules/mod-playerbot-chatter/src/PBChatterClassifier.cpp b/modules/mod-playerbot-chatter/src/PBChatterClassifier.cpp
+--- a/modules/mod-playerbot-chatter/src/PBChatterClassifier.cpp	2026-12-05 19:20:11.005492867 +0800
++++ b/modules/mod-playerbot-chatter/src/PBChatterClassifier.cpp	2026-12-05 19:20:11.015493238 +0800
+@@ -21,7 +21,7 @@
+     bool IsBot(Player* p)
+     {
+         PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+-        return ai && !ai->IsRealPlayer();
++        return ai && !IsSelfBot(p);
+     }
+ 
+     bool NameMentioned(Player* bot, std::string const& lowerMsg)
+@@ -94,7 +94,7 @@
+     if (!sender)
+         return false;
+     PlayerbotAI* ai = GET_PLAYERBOT_AI(sender);
+-    return !ai || ai->IsRealPlayer();
++    return !ai || IsSelfBot(sender);
+ }
+ 
+ std::vector<Player*> PBChatterClassifier::ResolveSayTargets(Player* sender, std::string const& msg)
+diff --git a/modules/mod-playerbot-chatter/src/PBChatterEvents.cpp b/modules/mod-playerbot-chatter/src/PBChatterEvents.cpp
+--- a/modules/mod-playerbot-chatter/src/PBChatterEvents.cpp	2026-12-05 19:20:11.007492941 +0800
++++ b/modules/mod-playerbot-chatter/src/PBChatterEvents.cpp	2026-12-05 19:20:11.016493275 +0800
+@@ -29,7 +29,7 @@
+     bool IsBot(Player* p)
+     {
+         PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+-        return ai && !ai->IsRealPlayer();
++        return ai && !IsSelfBot(p);
+     }
+ 
+     void Stamp(Player* p, std::string hint)

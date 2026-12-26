@@ -1,0 +1,12 @@
+diff --git a/src/server/game/Entities/Unit/Unit.cpp b/src/server/game/Entities/Unit/Unit.cpp
+--- a/src/server/game/Entities/Unit/Unit.cpp	2026-12-05 19:09:09.549251680 +0800
++++ b/src/server/game/Entities/Unit/Unit.cpp	2026-12-05 19:09:09.554251695 +0800
+@@ -3798,7 +3798,7 @@
+     // sweeps run at ~100ms cadence with the accumulated diff instead: identical timing semantics,
+     // up to ~90ms added latency on periodic ticks/expiry. Real player sessions are untouched, as
+     // is everything above this line (current-spell bookkeeping is order-sensitive per tick).
+-    if (IsPlayer() && ToPlayer()->GetSession() && ToPlayer()->GetSession()->IsBot())
++    if (IsPlayer() && ToPlayer()->GetSession() && ToPlayer()->GetSession()->IsHeadless())
+     {
+         constexpr uint32 BOT_AURA_UPDATE_INTERVAL = 100;
+         m_botAuraUpdateTimer += time;
